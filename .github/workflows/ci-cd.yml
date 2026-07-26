@@ -43,7 +43,7 @@ jobs:
 
       - name: Deploy to Kubernetes
         run: |
-          export KUBECONFIG=/home/githubrunner/.kube/config
+          export KUBECONFIG=/home/user/.kube/config
           kubectl set image deployment/frontend -n online-boutique \
             server=${{ steps.build-image.outputs.image }}
           kubectl rollout status deployment/frontend -n online-boutique --timeout=300s
