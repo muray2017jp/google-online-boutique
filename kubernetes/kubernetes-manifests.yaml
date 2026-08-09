@@ -774,6 +774,14 @@ spec:
           #   value: "aws"
           - name: ENABLE_PROFILER
             value: "0"
+          - name: KEYCLOAK_URL
+            value: "https://keycloak.ad-jyouhou.net"
+          - name: KEYCLOAK_REALM
+            value: "online-boutique"
+          - name: KEYCLOAK_CLIENT_ID
+            value: "online-boutique"
+          - name: APP_URL
+            value: "https://online.ad-jyouhou.net"
           # - name: CYMBAL_BRANDING
           #   value: "true"
           # - name: ENABLE_ASSISTANT
