@@ -28,6 +28,8 @@ import (
 	"strings"
 	"time"
 
+	oidc "github.com/coreos/go-oidc/v3/oidc"
+
 	"github.com/gorilla/mux"
 	"github.com/pkg/errors"
 	"github.com/sirupsen/logrus"
@@ -418,13 +420,31 @@ func (fe *frontendServer) assistantHandler(w http.ResponseWriter, r *http.Reques
 func (fe *frontendServer) logoutHandler(w http.ResponseWriter, r *http.Request) {
 	log := r.Context().Value(ctxKeyLog{}).(logrus.FieldLogger)
 	log.Debug("logging out")
+
+	// IDトークンを取得
+	idToken := ""
+	if c, err := r.Cookie(cookieIDToken); err == nil {
+		idToken = c.Value
+	}
+
+	// 全クッキーを削除
 	for _, c := range r.Cookies() {
 		c.Expires = time.Now().Add(-time.Hour * 24 * 365)
 		c.MaxAge = -1
 		http.SetCookie(w, c)
 	}
-	w.Header().Set("Location", baseUrl + "/")
-	w.WriteHeader(http.StatusFound)
+
+	// Keycloakのログアウトエンドポイントにリダイレクト
+	if fe.oidcProvider != nil && idToken != "" {
+		logoutURL := fe.oidcProvider.Endpoint().AuthURL
+		// /auth -> /logout に変換
+		logoutURL = strings.Replace(logoutURL, "/auth", "/logout", 1)
+		redirectURL := logoutURL + "?id_token_hint=" + idToken + "&post_logout_redirect_uri=https://online.ad-jyouhou.net/"
+		http.Redirect(w, r, redirectURL, http.StatusFound)
+		return
+	}
+
+	http.Redirect(w, r, baseUrl+"/", http.StatusFound)
 }
 
 func (fe *frontendServer) getProductByID(w http.ResponseWriter, r *http.Request) {
@@ -561,6 +581,7 @@ func injectCommonTemplateData(r *http.Request, payload map[string]interface{}) m
 		"frontendMessage":   frontendMessage,
 		"currentYear":       time.Now().Year(),
 		"baseUrl":           baseUrl,
+		"user_name":        getUserName(r),
 	}
 
 	for k, v := range payload {
@@ -632,4 +653,91 @@ func stringinSlice(slice []string, val string) bool {
 		}
 	}
 	return false
+}
+
+// loginHandler Keycloakのログイン画面にリダイレクト
+func (fe *frontendServer) loginHandler(w http.ResponseWriter, r *http.Request) {
+	if fe.oidcProvider == nil {
+		http.Error(w, "OIDC provider not configured", http.StatusInternalServerError)
+		return
+	}
+	state := "random-state"
+	http.SetCookie(w, &http.Cookie{
+		Name:     "oauth_state",
+		Value:    state,
+		MaxAge:   300,
+		HttpOnly: true,
+	})
+	url := fe.oauth2Config.AuthCodeURL(state)
+	http.Redirect(w, r, url, http.StatusFound)
+}
+
+// authCallbackHandler Keycloakからのコールバック処理
+func (fe *frontendServer) authCallbackHandler(w http.ResponseWriter, r *http.Request) {
+	if fe.oidcProvider == nil {
+		http.Error(w, "OIDC provider not configured", http.StatusInternalServerError)
+		return
+	}
+
+	code := r.URL.Query().Get("code")
+	if code == "" {
+		http.Error(w, "code not found", http.StatusBadRequest)
+		return
+	}
+
+	token, err := fe.oauth2Config.Exchange(r.Context(), code)
+	if err != nil {
+		http.Error(w, "failed to exchange token: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	rawIDToken, ok := token.Extra("id_token").(string)
+	if !ok {
+		http.Error(w, "id_token not found", http.StatusInternalServerError)
+		return
+	}
+
+	verifier := fe.oidcProvider.Verifier(&oidc.Config{ClientID: fe.oauth2Config.ClientID})
+	idToken, err := verifier.Verify(r.Context(), rawIDToken)
+	if err != nil {
+		http.Error(w, "failed to verify id_token: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	var claims struct {
+		Name  string `json:"name"`
+		Email string `json:"email"`
+	}
+	if err := idToken.Claims(&claims); err != nil {
+		http.Error(w, "failed to parse claims: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	userName := claims.Name
+	if userName == "" {
+		userName = claims.Email
+	}
+
+	http.SetCookie(w, &http.Cookie{
+		Name:     cookieUserName,
+		Value:    userName,
+		MaxAge:   cookieMaxAge,
+		HttpOnly: false,
+	})
+	http.SetCookie(w, &http.Cookie{
+		Name:     cookieIDToken,
+		Value:    rawIDToken,
+		MaxAge:   cookieMaxAge,
+		HttpOnly: true,
+	})
+
+	http.Redirect(w, r, baseUrl+"/", http.StatusFound)
+}
+
+func getUserName(r *http.Request) string {
+	c, err := r.Cookie(cookieUserName)
+	if err != nil {
+		return ""
+	}
+	return c.Value
 }

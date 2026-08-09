@@ -21,6 +21,7 @@ import (
 	"os"
 	"time"
 
+	oidc "github.com/coreos/go-oidc/v3/oidc"
 	"cloud.google.com/go/profiler"
 	"github.com/gorilla/mux"
 	"github.com/pkg/errors"
@@ -31,6 +32,7 @@ import (
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc"
 	"go.opentelemetry.io/otel/propagation"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"golang.org/x/oauth2"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 )
@@ -43,6 +45,8 @@ const (
 	cookiePrefix    = "shop_"
 	cookieSessionID = cookiePrefix + "session-id"
 	cookieCurrency  = cookiePrefix + "currency"
+	cookieUserName  = cookiePrefix + "user-name"
+	cookieIDToken   = cookiePrefix + "id-token"
 )
 
 var (
@@ -86,6 +90,9 @@ type frontendServer struct {
 	collectorConn *grpc.ClientConn
 
 	shoppingAssistantSvcAddr string
+
+	oidcProvider *oidc.Provider
+	oauth2Config oauth2.Config
 }
 
 func main() {
@@ -124,6 +131,39 @@ func main() {
 		log.Info("Profiling disabled.")
 	}
 
+	// Keycloak OIDC初期化
+	keycloakURL := os.Getenv("KEYCLOAK_URL")
+	if keycloakURL == "" {
+		keycloakURL = "http://keycloak.keycloak.svc.cluster.local:8080"
+	}
+	keycloakRealm := os.Getenv("KEYCLOAK_REALM")
+	if keycloakRealm == "" {
+		keycloakRealm = "online-boutique"
+	}
+	keycloakClientID := os.Getenv("KEYCLOAK_CLIENT_ID")
+	if keycloakClientID == "" {
+		keycloakClientID = "online-boutique"
+	}
+	appURL := os.Getenv("APP_URL")
+	if appURL == "" {
+		appURL = "https://online.ad-jyouhou.net"
+	}
+
+	issuerURL := keycloakURL + "/realms/" + keycloakRealm
+	provider, err := oidc.NewProvider(ctx, issuerURL)
+	if err != nil {
+		log.Warnf("warn: Failed to initialize OIDC provider: %v", err)
+	} else {
+		svc.oidcProvider = provider
+		svc.oauth2Config = oauth2.Config{
+			ClientID:    keycloakClientID,
+			RedirectURL: appURL + "/auth/callback",
+			Endpoint:    provider.Endpoint(),
+			Scopes:      []string{oidc.ScopeOpenID, "profile", "email"},
+		}
+		log.Info("Keycloak OIDC provider initialized successfully.")
+	}
+
 	srvPort := port
 	if os.Getenv("PORT") != "" {
 		srvPort = os.Getenv("PORT")
@@ -154,6 +194,8 @@ func main() {
 	r.HandleFunc(baseUrl+"/cart/empty", svc.emptyCartHandler).Methods(http.MethodPost)
 	r.HandleFunc(baseUrl+"/setCurrency", svc.setCurrencyHandler).Methods(http.MethodPost)
 	r.HandleFunc(baseUrl+"/logout", svc.logoutHandler).Methods(http.MethodGet)
+	r.HandleFunc(baseUrl+"/login", svc.loginHandler).Methods(http.MethodGet)
+	r.HandleFunc(baseUrl+"/auth/callback", svc.authCallbackHandler).Methods(http.MethodGet)
 	r.HandleFunc(baseUrl+"/cart/checkout", svc.placeOrderHandler).Methods(http.MethodPost)
 	r.HandleFunc(baseUrl+"/assistant", svc.assistantHandler).Methods(http.MethodGet)
 	r.PathPrefix(baseUrl + "/static/").Handler(http.StripPrefix(baseUrl+"/static/", http.FileServer(http.Dir("./static/"))))
@@ -163,15 +205,15 @@ func main() {
 	r.HandleFunc(baseUrl+"/bot", svc.chatBotHandler).Methods(http.MethodPost)
 
 	var handler http.Handler = r
-	handler = &logHandler{log: log, next: handler}     // add logging
-	handler = ensureSessionID(handler)                 // add session ID
-	handler = otelhttp.NewHandler(handler, "frontend") // add OTel tracing
+	handler = &logHandler{log: log, next: handler}
+	handler = ensureSessionID(handler)
+	handler = otelhttp.NewHandler(handler, "frontend")
 
 	log.Infof("starting server on %s:%s", addr, srvPort)
 	log.Fatal(http.ListenAndServe(addr+":"+srvPort, handler))
 }
+
 func initStats(log logrus.FieldLogger) {
-	// TODO(arbrown) Implement OpenTelemtry stats
 }
 
 func initTracing(log logrus.FieldLogger, ctx context.Context, svc *frontendServer) (*sdktrace.TracerProvider, error) {
@@ -192,15 +234,11 @@ func initTracing(log logrus.FieldLogger, ctx context.Context, svc *frontendServe
 }
 
 func initProfiling(log logrus.FieldLogger, service, version string) {
-	// TODO(ahmetb) this method is duplicated in other microservices using Go
-	// since they are not sharing packages.
 	for i := 1; i <= 3; i++ {
 		log = log.WithField("retry", i)
 		if err := profiler.Start(profiler.Config{
 			Service:        service,
 			ServiceVersion: version,
-			// ProjectID must be set if not running on GCP.
-			// ProjectID: "my-project",
 		}); err != nil {
 			log.Warnf("warn: failed to start profiler: %+v", err)
 		} else {
