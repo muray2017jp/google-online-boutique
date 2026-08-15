@@ -775,6 +775,8 @@ spec:
           - name: ENABLE_PROFILER
             value: "0"
           - name: KEYCLOAK_URL
+            value: "http://keycloak.keycloak.svc.cluster.local:8080"
+          - name: KEYCLOAK_EXTERNAL_URL
             value: "https://keycloak.ad-jyouhou.net"
           - name: KEYCLOAK_REALM
             value: "online-boutique"

@@ -149,7 +149,15 @@ func main() {
 		appURL = "https://online.ad-jyouhou.net"
 	}
 
+	// OIDC初期化は内部アドレスで行う
+	// ブラウザへのリダイレクトは外部アドレスを使う
+	keycloakExternalURL := os.Getenv("KEYCLOAK_EXTERNAL_URL")
+	if keycloakExternalURL == "" {
+		keycloakExternalURL = keycloakURL
+	}
 	issuerURL := keycloakURL + "/realms/" + keycloakRealm
+	// issuerURLの検証をスキップするためコンテキストを設定
+	ctx = oidc.InsecureIssuerURLContext(ctx, keycloakExternalURL+"/realms/"+keycloakRealm)
 	provider, err := oidc.NewProvider(ctx, issuerURL)
 	if err != nil {
 		log.Warnf("warn: Failed to initialize OIDC provider: %v", err)
@@ -158,7 +166,10 @@ func main() {
 		svc.oauth2Config = oauth2.Config{
 			ClientID:    keycloakClientID,
 			RedirectURL: appURL + "/auth/callback",
-			Endpoint:    provider.Endpoint(),
+			Endpoint: oauth2.Endpoint{
+				AuthURL:  keycloakExternalURL + "/realms/" + keycloakRealm + "/protocol/openid-connect/auth",
+				TokenURL: keycloakURL + "/realms/" + keycloakRealm + "/protocol/openid-connect/token",
+			},
 			Scopes:      []string{oidc.ScopeOpenID, "profile", "email"},
 		}
 		log.Info("Keycloak OIDC provider initialized successfully.")
