@@ -730,7 +730,7 @@ spec:
                 - ALL
             privileged: false
             readOnlyRootFilesystem: true
-          image: us-central1-docker.pkg.dev/google-samples/microservices-demo/frontend:v0.10.5
+          image: 455110051621.dkr.ecr.ap-northeast-1.amazonaws.com/google-online-boutique:frontend-latest
           ports:
           - containerPort: 8080
           readinessProbe:
